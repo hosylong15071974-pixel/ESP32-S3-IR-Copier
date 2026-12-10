@@ -1,0 +1,29 @@
+name: Build firmware
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install platformio esptool
+      - run: pio run
+      - name: Gop thanh 1 file .bin nap tai dia chi 0x0
+        run: |
+          B=.pio/build/ir_copier
+          BOOT_APP0=$(find ~/.platformio -name boot_app0.bin | head -n 1)
+          python -m esptool --chip esp32s3 merge_bin -o ir_copier_factory.bin \
+            --flash_mode dio --flash_size 4MB \
+            0x0 $B/bootloader.bin 0x8000 $B/partitions.bin 0xe000 $BOOT_APP0 0x10000 $B/firmware.bin
+          ls -l ir_copier_factory.bin $B/firmware.bin
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ir_copier_firmware
+          path: |
+            ir_copier_factory.bin
+            .pio/build/ir_copier/firmware.bin
