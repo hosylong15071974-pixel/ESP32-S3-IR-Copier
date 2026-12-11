@@ -33,6 +33,7 @@
 #include <IRrecv.h>
 #include <IRsend.h>
 #include <IRutils.h>
+#include <NimBLEDevice.h>
 #include "BleDev.h"
 
 // ---------------- PIN ----------------
