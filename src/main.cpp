@@ -1,14 +1,13 @@
 /*
- * IR Copier - ESP32-S3 Super Mini
- * Thu (copy) va phat tia hong ngoai, luu file .bin len the micro SD
+ * IR Copier v2 - ESP32-S3 Super Mini
+ * Thu (copy) va phat nguyen ban tia hong ngoai, luu file .bin len the micro SD
  *
- * Thu vien can cai (Library Manager): Adafruit SSD1306, Adafruit GFX
+ * Thu vien: Adafruit SSD1306, Adafruit GFX
  * Board: ESP32S3 Dev Module, USB CDC On Boot: Enabled
  *
  * Gia dinh module IR:
- *   OUT (GPIO5) = chan ra cua mat thu (idle HIGH, co tin hieu -> LOW, kieu VS1838)
- *   DAT (GPIO7) = chan vao cua mat phat (HIGH = LED sang)
- * Neu bi nguoc, doi 2 so IR_RX_PIN / IR_TX_PIN ben duoi.
+ *   OUT (GPIO5) = ra cua mat thu (idle HIGH, co tin hieu -> LOW, kieu VS1838)
+ *   DAT (GPIO7) = vao cua mat phat (HIGH = LED sang)
  */
 
 #include <Arduino.h>
@@ -36,11 +35,17 @@
 // ---------------- Cau hinh ----------------
 #define OLED_ADDR 0x3C
 #define CARRIER_HZ 38000
-#define MAX_PULSES 600          // so xung toi da moi tin hieu
-#define FRAME_GAP_US 25000      // im lang > 25ms = het 1 khung tin hieu
-#define MIN_PULSES 6            // bo qua nhieu
-#define REPEAT_GAP_MS 40        // khoang nghi giua cac lan phat khi giu OK
+#define MAX_PULSES 600
+#define FRAME_GAP_US 30000     // im lang > 30ms = het 1 khung
+#define MIN_PULSES 6
+#define MARK_EXCESS_US 20      // mat thu do mark dai hon that / space ngan hon that ~20us -> bu lai khi phat
+#define PERIOD_MS 110          // chu ky lap lai khi phat lien tuc (chuan NEC)
+#define MIN_GAP_MS 30
 #define IR_DIR "/ir"
+
+// Cuong do = duty cua song mang 38kHz: 10%,20%,30%,40%,50% (8 bit)
+static const uint8_t DUTY_TAB[5] = {26, 51, 77, 102, 128};
+int txLevel = 3;  // 1..5
 
 Adafruit_SSD1306 display(128, 64, &Wire, -1);
 
@@ -53,7 +58,7 @@ volatile uint32_t isrLast = 0;
 void IRAM_ATTR irIsr() {
   uint32_t now = micros();
   if (!isrInFrame) {
-    if (digitalRead(IR_RX_PIN) == LOW) {   // canh xuong = bat dau mark
+    if (digitalRead(IR_RX_PIN) == LOW) {   // canh xuong dau tien = bat dau mark
       isrInFrame = true;
       isrLen = 0;
     }
@@ -65,7 +70,6 @@ void IRAM_ATTR irIsr() {
   if (isrLen < MAX_PULSES) isrBuf[isrLen++] = dt > 65535 ? 65535 : (uint16_t)dt;
 }
 
-// Tin hieu dang giu trong RAM
 uint16_t sig[MAX_PULSES];
 uint16_t sigLen = 0;
 
@@ -78,8 +82,9 @@ void carrierInit() {
   ledcAttachPin(IR_TX_PIN, 0);
 #endif
 }
+
 inline void carrier(bool on) {
-  uint32_t duty = on ? 85 : 0;  // ~33% duty
+  uint32_t duty = on ? DUTY_TAB[txLevel - 1] : 0;
 #if ESP_ARDUINO_VERSION_MAJOR >= 3
   ledcWrite(IR_TX_PIN, duty);
 #else
@@ -87,11 +92,18 @@ inline void carrier(bool on) {
 #endif
 }
 
+// Phat 1 khung nguyen ban. Chan = mark (co song mang 38kHz), le = space.
+// Dung moc thoi gian tuyet doi nen khong bi troi.
 void irSend(const uint16_t *d, uint16_t n) {
+  uint32_t t = micros();
   for (uint16_t i = 0; i < n; i++) {
-    carrier((i & 1) == 0);          // chan = mark (co song mang), le = space
-    uint32_t t0 = micros();
-    while ((uint32_t)(micros() - t0) < d[i]) { }
+    bool mark = (i & 1) == 0;
+    int32_t dur = d[i];
+    dur += mark ? -MARK_EXCESS_US : MARK_EXCESS_US;
+    if (dur < 50) dur = 50;
+    carrier(mark);
+    t += (uint32_t)dur;
+    while ((int32_t)(micros() - t) < 0) { }
   }
   carrier(false);
 }
@@ -104,7 +116,6 @@ struct Btn {
 };
 Btn btns[3] = {{BTN_UP, HIGH, 0}, {BTN_DOWN, HIGH, 0}, {BTN_OK, HIGH, 0}};
 
-// tra ve true khi vua nhan xuong (co chong doi)
 bool pressed(int i) {
   bool cur = digitalRead(btns[i].pin);
   bool res = false;
@@ -119,6 +130,13 @@ bool pressed(int i) {
 #define P_DOWN pressed(1)
 #define P_OK pressed(2)
 
+void syncButtons() {
+  for (int i = 0; i < 3; i++) {
+    btns[i].last = digitalRead(btns[i].pin);
+    btns[i].t = millis();
+  }
+}
+
 // ---------------- The nho ----------------
 bool sdOk = false;
 
@@ -132,7 +150,6 @@ bool saveSignal(String &outName) {
   }
   File f = SD.open(path, FILE_WRITE);
   if (!f) return false;
-  // Header: 'I','R','B','1', so xung (u16), tan so carrier kHz (u16)
   uint8_t hdr[8] = {'I', 'R', 'B', '1',
                     (uint8_t)(sigLen & 0xFF), (uint8_t)(sigLen >> 8),
                     (uint8_t)((CARRIER_HZ / 1000) & 0xFF), (uint8_t)((CARRIER_HZ / 1000) >> 8)};
@@ -224,7 +241,7 @@ void drawMain() {
 
 void drawRx() {
   header("Receiving");
-  display.setCursor(0, 16);
+  display.setCursor(0, 14);
   switch (rx) {
     case RX_IDLE:
       display.println("San sang");
@@ -233,17 +250,31 @@ void drawRx() {
       break;
     case RX_LISTEN:
       display.println("Dang cho tin hieu...");
-      display.setCursor(0, 28);
+      display.setCursor(0, 24);
       display.print("Xung: ");
       display.println(sigLen);
+      if (sigLen >= 2) {
+        display.setCursor(0, 34);
+        display.print("Lead:");
+        display.print(sig[0]);
+        display.print("/");
+        display.print(sig[1]);
+      }
       display.setCursor(0, 54);
       display.print("OK:dung   DOWN:back");
       break;
     case RX_DONE:
       display.println(sigLen ? "Da thu xong" : "Chua co tin hieu");
-      display.setCursor(0, 28);
+      display.setCursor(0, 24);
       display.print("Xung: ");
       display.println(sigLen);
+      if (sigLen >= 2) {
+        display.setCursor(0, 34);
+        display.print("Lead:");
+        display.print(sig[0]);
+        display.print("/");
+        display.print(sig[1]);
+      }
       display.setCursor(0, 46);
       display.print("OK:phat   UP:save");
       display.setCursor(0, 56);
@@ -271,7 +302,48 @@ void drawList() {
   display.display();
 }
 
-// Hoi xac nhan roi xoa file dang chon. OK = xoa, nut khac = huy
+void drawTx(const char *name) {
+  header("Dang phat");
+  display.setCursor(0, 14);
+  display.print(name);
+  display.setCursor(0, 24);
+  display.print("Cuong do: ");
+  display.print(txLevel);
+  display.print("/5");
+  display.drawRect(0, 34, 128, 8, SSD1306_WHITE);
+  display.fillRect(2, 36, (124 * txLevel) / 5, 4, SSD1306_WHITE);
+  display.setCursor(0, 46);
+  display.print("UP/DN: cuong do");
+  display.setCursor(0, 56);
+  display.print("OK: huy");
+  display.display();
+}
+
+// Phat lien tuc den khi bam OK lan nua. UP/DOWN chinh cuong do.
+void txContinuous(const char *name) {
+  if (!sigLen) return;
+  uint32_t frameUs = 0;
+  for (uint16_t i = 0; i < sigLen; i++) frameUs += sig[i];
+  uint32_t frameMs = frameUs / 1000;
+  uint32_t waitMs = (PERIOD_MS > frameMs + MIN_GAP_MS) ? (PERIOD_MS - frameMs) : MIN_GAP_MS;
+
+  drawTx(name);
+  bool run = true;
+  while (run) {
+    irSend(sig, sigLen);
+    uint32_t t0 = millis();
+    while (millis() - t0 < waitMs) {
+      if (P_OK) { run = false; break; }
+      if (P_UP && txLevel < 5) { txLevel++; drawTx(name); }
+      if (P_DOWN && txLevel > 1) { txLevel--; drawTx(name); }
+      delay(1);
+    }
+  }
+  carrier(false);
+  syncButtons();
+}
+
+// Hoi xac nhan roi xoa file. OK = xoa, nut khac = huy
 bool confirmDelete(const String &name) {
   header("Xoa file?");
   display.setCursor(0, 20);
@@ -281,13 +353,10 @@ bool confirmDelete(const String &name) {
   display.setCursor(0, 56);
   display.print("UP/DOWN:huy");
   display.display();
-  // cho tha het nut
   while (digitalRead(BTN_UP) == LOW || digitalRead(BTN_DOWN) == LOW || digitalRead(BTN_OK) == LOW) delay(10);
-  for (int i = 0; i < 3; i++) { btns[i].last = HIGH; btns[i].t = millis(); }
+  syncButtons();
   while (true) {
-    if (P_OK) {
-      return SD.remove(String(IR_DIR) + "/" + name);
-    }
+    if (P_OK) return SD.remove(String(IR_DIR) + "/" + name);
     if (P_UP || P_DOWN) return false;
     delay(5);
   }
@@ -312,11 +381,10 @@ void stopListen() {
   rx = RX_DONE;
 }
 
-// Kiem tra khung tin hieu da ket thuc chua (goi trong loop khi dang thu)
 void pollCapture() {
   if (!isrInFrame) return;
   if ((uint32_t)(micros() - isrLast) < FRAME_GAP_US) return;
-  uint16_t tmp[MAX_PULSES];
+  static uint16_t tmp[MAX_PULSES];
   uint16_t n;
   noInterrupts();
   n = isrLen;
@@ -325,17 +393,15 @@ void pollCapture() {
   isrLen = 0;
   interrupts();
   if (n < MIN_PULSES) return;
-  // Giu khung dai nhat trong phien thu (tranh bi khung lap ngan de len)
+  // Giu khung day du nhat (dai nhat) trong phien thu, tranh khung lap ngan de len
   if (n >= sigLen) {
     memcpy(sig, tmp, n * 2);
     sigLen = n;
+    Serial.printf("Captured %u pulses:\n", n);
+    for (uint16_t i = 0; i < n; i++) Serial.printf("%u%c", sig[i], (i & 1) ? '\n' : ',');
+    Serial.println();
     drawRx();
   }
-}
-
-void playOnceWithUi(const char *title) {
-  msg(title, "Dang phat...");
-  irSend(sig, sigLen);
 }
 
 // ---------------- setup / loop ----------------
@@ -400,10 +466,10 @@ void loop() {
           drawRx();
         } else if (rx == RX_DONE) {
           if (sigLen) {
-            playOnceWithUi("Receiving");
+            txContinuous("Tin hieu vua thu");
             drawRx();
           } else {
-            startListen();   // chua co gi thi thu lai
+            startListen();
             drawRx();
           }
         }
@@ -423,7 +489,7 @@ void loop() {
       if (pu || pd) {
         bool otherHeld = pu ? (digitalRead(BTN_DOWN) == LOW) : (digitalRead(BTN_UP) == LOW);
         if (otherHeld && millis() - lastMoveTime < 400) {
-          listSel = lastMoveSel;   // bam 2 nut gan nhu cung luc: hoan lai lan di chuyen vua roi
+          listSel = lastMoveSel;
         } else if (!otherHeld) {
           lastMoveSel = listSel;
           lastMoveTime = millis();
@@ -437,8 +503,7 @@ void loop() {
         if (millis() - bothSince > 700 && listSel > 0) {
           bothSince = 0;
           String nm = files[listSel - 1];
-          bool ok = confirmDelete(nm);
-          if (ok) {
+          if (confirmDelete(nm)) {
             msg("Da xoa:", nm.c_str());
             delay(700);
             listFiles();
@@ -455,14 +520,8 @@ void loop() {
           screen = S_MAIN;
           drawMain();
         } else if (loadSignal(files[listSel - 1])) {
-          msg(files[listSel - 1].c_str(), "Dang phat...");
-          // Giu OK de phat lien tuc, nha ra thi dung
-          while (digitalRead(BTN_OK) == LOW) {
-            irSend(sig, sigLen);
-            delay(REPEAT_GAP_MS);
-          }
-          btns[2].last = HIGH;   // dong bo lai trang thai nut
-          btns[2].t = millis();
+          // OK: phat lien tuc, OK lan nua: huy, UP/DOWN: cuong do
+          txContinuous(files[listSel - 1].c_str());
           drawList();
         } else {
           msg("File loi!");
