@@ -1,29 +1,43 @@
-name: Build firmware
+name: Build IR BLE Copier firmware
 on:
   workflow_dispatch:
   push:
     branches: [main]
+
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-      - run: pip install platformio esptool
-      - run: pio run
-      - name: Gop thanh 1 file .bin nap tai dia chi 0x0
+
+      - uses: arduino/setup-arduino-cli@v2
+
+      - name: Install ESP32 core and libraries
         run: |
-          B=.pio/build/ir_copier
-          BOOT_APP0=$(find ~/.platformio -name boot_app0.bin | head -n 1)
-          python -m esptool --chip esp32s3 merge_bin -o ir_copier_factory.bin \
-            --flash_mode dio --flash_size 4MB \
-            0x0 $B/bootloader.bin 0x8000 $B/partitions.bin 0xe000 $BOOT_APP0 0x10000 $B/firmware.bin
-          ls -l ir_copier_factory.bin $B/firmware.bin
+          arduino-cli core update-index
+          arduino-cli core install esp32:esp32
+          arduino-cli lib install "Adafruit SSD1306"
+          arduino-cli lib install "Adafruit GFX Library"
+          arduino-cli lib install "IRremoteESP8266"
+          arduino-cli lib install "NimBLE-Arduino"
+
+      - name: Compile firmware
+        run: |
+          arduino-cli compile --fqbn esp32:esp32:esp32s3 --output-dir build/firmware IR_BLE_Copier_GitHub/IR_BLE_Copier
+
+      - name: Merge firmware
+        run: |
+          BOOTLOADER=$(find build/firmware -name '*.bootloader.bin' | head -n 1)
+          PARTITIONS=$(find build/firmware -name '*.partitions.bin' | head -n 1)
+          APP=$(find build/firmware -name '*.ino.bin' | head -n 1)
+          BOOT_APP0=$(find ~/.arduino15/packages/esp32/hardware/esp32 -name boot_app0.bin | head -n 1)
+          test -n "$BOOTLOADER" && test -n "$PARTITIONS" && test -n "$APP" && test -n "$BOOT_APP0"
+          python -m pip install esptool
+          python -m esptool --chip esp32s3 merge_bin -o ir_ble_copier_factory.bin --flash_mode dio --flash_size 4MB 0x0 "$BOOTLOADER" 0x8000 "$PARTITIONS" 0xe000 "$BOOT_APP0" 0x10000 "$APP"
+
       - uses: actions/upload-artifact@v4
         with:
-          name: ir_copier_firmware
+          name: ir_ble_copier_firmware
           path: |
-            ir_copier_factory.bin
-            .pio/build/ir_copier/firmware.bin
+            ir_ble_copier_factory.bin
+            build/firmware/*.ino.bin
