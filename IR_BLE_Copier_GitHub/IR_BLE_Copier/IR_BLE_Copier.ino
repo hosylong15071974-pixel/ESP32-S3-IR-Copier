@@ -22,6 +22,7 @@
 */
 
 #include <Arduino.h>
+#include <WiFi.h>
 #include <Wire.h>
 #include <SPI.h>
 #include <SD.h>
@@ -35,6 +36,11 @@
 #include <IRutils.h>
 #include <NimBLEDevice.h>
 #include "BleDev.h"
+// ---------------- WIFI AP ----------------
+const char* WIFI_AP_SSID = "ESP32-S3-IR-Test";
+const char* WIFI_AP_PASS = "irtest1234";
+bool wifiAPOn = false;
+
 
 // ---------------- PIN ----------------
 #define PIN_SD_CS    11
@@ -88,7 +94,7 @@ Button bUp, bDown, bOk;
 
 // ---------------- SCREENS ----------------
 enum Scr { SCR_MAIN, SCR_IR_MENU, SCR_IR_COPY, SCR_IR_LIST,
-           SCR_BLE_MENU, SCR_BLE_SCAN, SCR_BLE_INFO, SCR_BLE_LIST };
+           SCR_BLE_MENU, SCR_BLE_SCAN, SCR_BLE_INFO, SCR_BLE_LIST, SCR_WIFI_AP };
 Scr scr = SCR_MAIN;
 int sel = 0, topRow = 0;
 
@@ -474,8 +480,31 @@ void bleStopAdv() {
   bleDeinit();
 }
 
+void wifiAPStart() {
+  if (bleState == BS_SCAN) {
+    bleStopScan();
+  }
+
+  if (bleAdvOn) {
+    bleStopAdv();
+  } else if (bleInited) {
+    bleDeinit();
+  }
+
+  WiFi.mode(WIFI_AP);
+  wifiAPOn = WiFi.softAP(WIFI_AP_SSID, WIFI_AP_PASS);
+  showToast(wifiAPOn ? "WiFi AP da bat" : "Loi bat WiFi");
+}
+
+void wifiAPStop() {
+  WiFi.softAPdisconnect(true);
+  WiFi.mode(WIFI_OFF);
+  wifiAPOn = false;
+  showToast("WiFi AP da tat");
+}
+
 // ================= MENUS =================
-const char* mainItems[]   = { "IR transmitter", "Bluetooth" };
+const char* mainItems[]   = { "IR transmitter", "Bluetooth", "WiFi AP" };
 const char* irMenuItems[] = { "Sao chep IR", "Save list IR" };
 const char* bleMenuItems[] = { "Truy tim Bluetooth", "Save list BLE" };
 
@@ -526,9 +555,9 @@ void loop() {
   switch (scr) {
     // ---------- MAIN ----------
     case SCR_MAIN:
-      navMenu(2);
-      if (bOk.shortRel) go(sel == 0 ? SCR_IR_MENU : SCR_BLE_MENU);
-      drawMenu("MENU", mainItems, 2);
+      navMenu(3);
+      if (bOk.shortRel) { if (sel == 0) go(SCR_IR_MENU); else if (sel == 1) go(SCR_BLE_MENU); else go(SCR_WIFI_AP); }
+      drawMenu("MENU", mainItems, 3);
       break;
 
     // ---------- IR MENU ----------
@@ -665,6 +694,34 @@ void loop() {
           }
         }
         drawHint("OK:Phat Giu Dn:Back");
+      }
+      break;
+
+    // ---------- WIFI AP ----------
+    case SCR_WIFI_AP:
+      drawTitle("WIFI AP TEST");
+      if (bDown.longEdge) {
+        if (wifiAPOn) wifiAPStop();
+        go(SCR_MAIN);
+        break;
+      }
+      if (bOk.shortRel) {
+        if (wifiAPOn) wifiAPStop();
+        else wifiAPStart();
+      }
+      display.setCursor(0, 16);
+      display.print(wifiAPOn ? "Trang thai: BAT" : "Trang thai: TAT");
+      display.setCursor(0, 28);
+      display.print("SSID: ");
+      display.print(WIFI_AP_SSID);
+      display.setCursor(0, 40);
+      display.print("Pass: ");
+      display.print(WIFI_AP_PASS);
+      display.setCursor(0, 52);
+      if (wifiAPOn) {
+        display.print(WiFi.softAPIP());
+      } else {
+        display.print("OK: Bat WiFi AP");
       }
       break;
   }
