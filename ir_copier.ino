@@ -1,5 +1,5 @@
 /*
- * IR Copier v2 - ESP32-S3 Super Mini
+ * TV GONE (IR Copier v3) - ESP32-S3 Super Mini
  * Thu (copy) va phat nguyen ban tia hong ngoai, luu file .bin len the micro SD
  *
  * Thu vien: Adafruit SSD1306, Adafruit GFX
@@ -7,7 +7,7 @@
  *
  * Gia dinh module IR:
  *   OUT (GPIO5) = ra cua mat thu (idle HIGH, co tin hieu -> LOW, kieu VS1838)
- *   DAT (GPIO7) = vao cua mat phat (HIGH = LED sang)
+ *   DAT (GPIO4) = vao cua mat phat (HIGH = LED sang)
  */
 
 #include <Arduino.h>
@@ -30,7 +30,7 @@
 #define SD_SCK 9
 #define SD_MISO 8
 #define IR_RX_PIN 5
-#define IR_TX_PIN 7
+#define IR_TX_PIN 4
 
 // ---------------- Cau hinh ----------------
 #define OLED_ADDR 0x3C
@@ -227,7 +227,7 @@ void header(const char *t) {
 }
 
 void drawMain() {
-  header("IR COPIER");
+  header("TV GONE");
   const char *items[2] = {"Receiving", "Save list"};
   for (int i = 0; i < 2; i++) {
     display.setCursor(0, 20 + i * 14);
