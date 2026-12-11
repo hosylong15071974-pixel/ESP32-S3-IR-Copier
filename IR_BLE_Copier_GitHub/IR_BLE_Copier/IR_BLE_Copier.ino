@@ -33,7 +33,7 @@
 #include <IRrecv.h>
 #include <IRsend.h>
 #include <IRutils.h>
-#include <NimBLEDevice.h>
+#include "BleDev.h"
 
 // ---------------- PIN ----------------
 #define PIN_SD_CS    11
@@ -309,13 +309,6 @@ void irTransmitWhileHeld(const String& name) {
 }
 
 // ================= BLE =================
-struct BleDev {
-  String addr;
-  uint8_t type = 0;
-  String name;
-  int rssi = 0;
-  std::vector<uint8_t> data;   // adv + scan response (raw AD structures)
-};
 std::vector<BleDev> bleDevs;
 enum BleState { BS_IDLE, BS_SCAN, BS_STOP };
 BleState bleState = BS_IDLE;
