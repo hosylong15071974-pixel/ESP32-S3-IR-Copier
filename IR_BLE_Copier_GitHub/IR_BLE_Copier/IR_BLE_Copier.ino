@@ -22,6 +22,7 @@
 */
 
 #include <Arduino.h>
+#include <string.h>
 #include <WiFi.h>
 #include <Wire.h>
 #include <SPI.h>
@@ -37,9 +38,12 @@
 #include <NimBLEDevice.h>
 #include "BleDev.h"
 // ---------------- WIFI AP ----------------
-const char* WIFI_AP_SSID = "ESP32-S3-IR-Test";
-const char* WIFI_AP_PASS = "irtest1234";
+const char* WIFI_AP_SSID_BASE = "ESP32-S3-IR";   // ten goc, se duoc gan them so phia sau
+#define WIFI_SSID_CHANGE_MS 5000                 // doi ten moi 5 giay
 bool wifiAPOn = false;
+String wifiAPCurSsid;
+uint32_t wifiAPLastChange = 0;
+uint16_t wifiAPRotCounter = 0;
 
 
 // ---------------- PIN ----------------
@@ -54,6 +58,14 @@ bool wifiAPOn = false;
 #define PIN_SCL      13
 #define PIN_IR_TX     5
 #define PIN_IR_RX     4
+
+// Do pin: chan ADC1 ranh (GPIO7), doi lai neu ban noi vao chan khac.
+// Can mot cau phan ap tu + pin xuong GND (vd 2 dien tro 100k bang nhau = ty le 2.0)
+#define PIN_BATT_ADC         7
+#define BATT_DIVIDER_RATIO   2.0f   // doi theo ty le cau phan ap thuc te
+#define BATT_VMIN            3.3f   // dien ap pin can (~0%)
+#define BATT_VMAX            4.2f   // dien ap pin day (100%)
+#define BATT_READ_PERIOD_MS  2000
 
 // ---------------- CONFIG ----------------
 #define LONG_MS       600
@@ -91,6 +103,10 @@ struct Button {
   }
 };
 Button bUp, bDown, bOk;
+
+// Giu Up+Down cung luc >= DELETE_HOLD_MS de xoa file dang chon trong danh sach
+#define DELETE_HOLD_MS 600
+uint32_t deleteComboStart = 0;
 
 // ---------------- SCREENS ----------------
 enum Scr { SCR_MAIN, SCR_IR_MENU, SCR_IR_COPY, SCR_IR_LIST,
@@ -156,6 +172,40 @@ void drawHint(const char* h) {
   display.setTextColor(WHITE);
   display.setCursor(0, 56);
   display.print(h);
+}
+
+// ================= BATTERY =================
+int battPercentCached = -1;
+uint32_t battLastRead = 0;
+
+int readBatteryPercentRaw() {
+  int raw = analogRead(PIN_BATT_ADC);
+  float vAdc = raw / 4095.0f * 3.3f;          // ESP32-S3 ADC 12-bit, Vref ~3.3V
+  float vBatt = vAdc * BATT_DIVIDER_RATIO;
+  float pct = (vBatt - BATT_VMIN) / (BATT_VMAX - BATT_VMIN) * 100.0f;
+  if (pct < 0) pct = 0;
+  if (pct > 100) pct = 100;
+  return (int)(pct + 0.5f);
+}
+
+int getBatteryPercent() {
+  uint32_t now = millis();
+  if (battPercentCached < 0 || now - battLastRead >= BATT_READ_PERIOD_MS) {
+    battLastRead = now;
+    battPercentCached = readBatteryPercentRaw();
+  }
+  return battPercentCached;
+}
+
+void drawBatteryPercent() {
+  int pct = getBatteryPercent();
+  char buf[6];
+  snprintf(buf, sizeof(buf), "%d%%", pct);
+  int w = (int)strlen(buf) * 6;   // text size 1 ~ 6px/ky tu
+  display.setTextSize(1);
+  display.setTextColor(WHITE);
+  display.setCursor(128 - w, 0);
+  display.print(buf);
 }
 
 void drawRows(const std::vector<String>& v, int selected, int& top) {
@@ -492,7 +542,11 @@ void wifiAPStart() {
   }
 
   WiFi.mode(WIFI_AP);
-  wifiAPOn = WiFi.softAP(WIFI_AP_SSID, WIFI_AP_PASS);
+  wifiAPRotCounter = 0;
+  wifiAPCurSsid = String(WIFI_AP_SSID_BASE) + "-" + String(wifiAPRotCounter);
+  // SSID khong truyen mat khau (nullptr) => mang mo, khong can nhap mat khau
+  wifiAPOn = WiFi.softAP(wifiAPCurSsid.c_str(), nullptr);
+  wifiAPLastChange = millis();
   showToast(wifiAPOn ? "WiFi AP da bat" : "Loi bat WiFi");
 }
 
@@ -501,6 +555,18 @@ void wifiAPStop() {
   WiFi.mode(WIFI_OFF);
   wifiAPOn = false;
   showToast("WiFi AP da tat");
+}
+
+// Goi trong loop(): cu moi WIFI_SSID_CHANGE_MS lai doi sang mot ten moi.
+// Luu y: moi lan doi ten, cac thiet bi dang ket noi se bi ngat vi SSID thay doi.
+void wifiAPRotateIfNeeded() {
+  if (!wifiAPOn) return;
+  if (millis() - wifiAPLastChange < WIFI_SSID_CHANGE_MS) return;
+  wifiAPLastChange = millis();
+  wifiAPRotCounter++;
+  wifiAPCurSsid = String(WIFI_AP_SSID_BASE) + "-" + String(wifiAPRotCounter);
+  WiFi.softAPdisconnect(true);
+  wifiAPOn = WiFi.softAP(wifiAPCurSsid.c_str(), nullptr);
 }
 
 // ================= MENUS =================
@@ -549,6 +615,7 @@ void loop() {
   bUp.update(); bDown.update(); bOk.update();
   irPoll();
   blePoll();
+  wifiAPRotateIfNeeded();
 
   display.clearDisplay();
 
@@ -608,14 +675,28 @@ void loop() {
     case SCR_IR_LIST:
       drawTitle("SAVE LIST IR");
       navList(irFiles.size());
-      if (bDown.longEdge) { go(SCR_IR_MENU); break; }
+      if (bDown.longEdge && !bUp.down) { go(SCR_IR_MENU); break; }
+      if (!irFiles.empty() && bUp.down && bDown.down) {
+        if (!deleteComboStart) deleteComboStart = millis();
+        if (millis() - deleteComboStart >= DELETE_HOLD_MS) {
+          String delName = irFiles[sel];
+          SD.remove("/ir/" + delName);
+          listDir("/ir", irFiles);
+          if (sel >= (int)irFiles.size()) sel = irFiles.empty() ? 0 : (int)irFiles.size() - 1;
+          showToast("Da xoa: " + delName);
+          deleteComboStart = 0;
+          break;
+        }
+      } else {
+        deleteComboStart = 0;
+      }
       if (irFiles.empty()) {
         display.setCursor(0, 24); display.print("Chua co song nao");
       } else {
         drawRows(irFiles, sel, topRow);
         if (bOk.pressEdge) { irTransmitWhileHeld(irFiles[sel]); }
       }
-      drawHint("Giu OK:phat Giu Dn:Back");
+      drawHint(deleteComboStart ? "Giu de xoa..." : "Giu OK:phat U+D:Xoa");
       break;
 
     // ---------- BLE MENU ----------
@@ -682,7 +763,21 @@ void loop() {
       } else {
         drawTitle("SAVE LIST BLE");
         navList(bleLabels.size());
-        if (bDown.longEdge) { go(SCR_BLE_MENU); break; }
+        if (bDown.longEdge && !bUp.down) { go(SCR_BLE_MENU); break; }
+        if (!bleFiles.empty() && bUp.down && bDown.down) {
+          if (!deleteComboStart) deleteComboStart = millis();
+          if (millis() - deleteComboStart >= DELETE_HOLD_MS) {
+            String delFile = bleFiles[sel];
+            SD.remove("/ble/" + delFile);
+            bleRefreshFiles();
+            if (sel >= (int)bleFiles.size()) sel = bleFiles.empty() ? 0 : (int)bleFiles.size() - 1;
+            showToast("Da xoa: " + delFile);
+            deleteComboStart = 0;
+            break;
+          }
+        } else {
+          deleteComboStart = 0;
+        }
         if (bleLabels.empty()) {
           display.setCursor(0, 24); display.print("Chua co song nao");
         } else {
@@ -693,7 +788,7 @@ void loop() {
             else showToast("Loi doc file");
           }
         }
-        drawHint("OK:Phat Giu Dn:Back");
+        drawHint(deleteComboStart ? "Giu de xoa..." : "OK:Phat U+D:Xoa");
       }
       break;
 
@@ -713,10 +808,9 @@ void loop() {
       display.print(wifiAPOn ? "Trang thai: BAT" : "Trang thai: TAT");
       display.setCursor(0, 28);
       display.print("SSID: ");
-      display.print(WIFI_AP_SSID);
+      display.print(wifiAPOn ? wifiAPCurSsid : String("-"));
       display.setCursor(0, 40);
-      display.print("Pass: ");
-      display.print(WIFI_AP_PASS);
+      display.print(wifiAPOn ? "Khong mat khau" : "");
       display.setCursor(0, 52);
       if (wifiAPOn) {
         display.print(WiFi.softAPIP());
@@ -725,6 +819,8 @@ void loop() {
       }
       break;
   }
+
+  drawBatteryPercent();
 
   if (millis() < toastUntil) {
     display.fillRect(0, 22, 128, 20, BLACK);
