@@ -24,6 +24,8 @@
 #include <Arduino.h>
 #include <string.h>
 #include <WiFi.h>
+#include <DNSServer.h>
+#include <WebServer.h>
 #include <Wire.h>
 #include <SPI.h>
 #include <SD.h>
@@ -38,12 +40,27 @@
 #include <NimBLEDevice.h>
 #include "BleDev.h"
 // ---------------- WIFI AP ----------------
-const char* WIFI_AP_SSID_BASE = "ESP32-S3-IR";   // ten goc, se duoc gan them so phia sau
-#define WIFI_SSID_CHANGE_MS 5000                 // doi ten moi 5 giay
+const char* WIFI_AP_SSID = "ESP32-S3-IR";   // ten WiFi co dinh, khong doi
 bool wifiAPOn = false;
-String wifiAPCurSsid;
-uint32_t wifiAPLastChange = 0;
-uint16_t wifiAPRotCounter = 0;
+
+// ----- Trang hien thi khi dien thoai ket noi vao (captive portal) -----
+// SUA DONG CHU NAY LAI THANH NOI DUNG BAN MUON:
+const char* CAPTIVE_MESSAGE = "Day la WiFi test cua Khanh";
+
+const IPAddress AP_IP(192, 168, 4, 1);
+const byte DNS_PORT = 53;
+DNSServer dnsServer;
+WebServer webServer(80);
+
+void handleCaptivePage() {
+  String html = "<!DOCTYPE html><html><head><meta charset='utf-8'>"
+                "<meta name='viewport' content='width=device-width, initial-scale=1'>"
+                "<title>WiFi</title></head><body style=\"font-family:sans-serif;"
+                "display:flex;align-items:center;justify-content:center;height:100vh;"
+                "margin:0;text-align:center;padding:16px;\">"
+                "<h2>" + String(CAPTIVE_MESSAGE) + "</h2></body></html>";
+  webServer.send(200, "text/html", html);
+}
 
 
 // ---------------- PIN ----------------
@@ -542,31 +559,44 @@ void wifiAPStart() {
   }
 
   WiFi.mode(WIFI_AP);
-  wifiAPRotCounter = 0;
-  wifiAPCurSsid = String(WIFI_AP_SSID_BASE) + "-" + String(wifiAPRotCounter);
   // SSID khong truyen mat khau (nullptr) => mang mo, khong can nhap mat khau
-  wifiAPOn = WiFi.softAP(wifiAPCurSsid.c_str(), nullptr);
-  wifiAPLastChange = millis();
+  wifiAPOn = WiFi.softAP(WIFI_AP_SSID, nullptr);
+  WiFi.setTxPower(WIFI_POWER_19_5dBm);   // cong suat phat toi da => song khoe hon
+  WiFi.softAPConfig(AP_IP, AP_IP, IPAddress(255, 255, 255, 0));
+
+  // DNS: tra loi MOI ten mien ve dia chi cua ESP32 => dien thoai nghi la
+  // "mang can dang nhap" va tu mo trinh duyet toi trang captive portal ben duoi.
+  dnsServer.start(DNS_PORT, "*", AP_IP);
+
+  // Cac duong dan dien thoai/may tinh tu dong goi de kiem tra co Internet khong;
+  // tra ve trang cua minh cho tat ca de kich hoat man hinh captive portal.
+  webServer.on("/generate_204", handleCaptivePage);   // Android
+  webServer.on("/gen_204", handleCaptivePage);        // Android
+  webServer.on("/hotspot-detect.html", handleCaptivePage); // iOS/macOS
+  webServer.on("/library/test/success.html", handleCaptivePage); // iOS cu
+  webServer.on("/connecttest.txt", handleCaptivePage); // Windows
+  webServer.on("/ncsi.txt", handleCaptivePage);        // Windows
+  webServer.on("/", handleCaptivePage);
+  webServer.onNotFound(handleCaptivePage);
+  webServer.begin();
+
   showToast(wifiAPOn ? "WiFi AP da bat" : "Loi bat WiFi");
 }
 
 void wifiAPStop() {
+  webServer.stop();
+  dnsServer.stop();
   WiFi.softAPdisconnect(true);
   WiFi.mode(WIFI_OFF);
   wifiAPOn = false;
   showToast("WiFi AP da tat");
 }
 
-// Goi trong loop(): cu moi WIFI_SSID_CHANGE_MS lai doi sang mot ten moi.
-// Luu y: moi lan doi ten, cac thiet bi dang ket noi se bi ngat vi SSID thay doi.
-void wifiAPRotateIfNeeded() {
+// Goi lien tuc trong loop() khi AP dang bat, de tra loi DNS va phuc vu trang web.
+void wifiAPPoll() {
   if (!wifiAPOn) return;
-  if (millis() - wifiAPLastChange < WIFI_SSID_CHANGE_MS) return;
-  wifiAPLastChange = millis();
-  wifiAPRotCounter++;
-  wifiAPCurSsid = String(WIFI_AP_SSID_BASE) + "-" + String(wifiAPRotCounter);
-  WiFi.softAPdisconnect(true);
-  wifiAPOn = WiFi.softAP(wifiAPCurSsid.c_str(), nullptr);
+  dnsServer.processNextRequest();
+  webServer.handleClient();
 }
 
 // ================= MENUS =================
@@ -615,7 +645,7 @@ void loop() {
   bUp.update(); bDown.update(); bOk.update();
   irPoll();
   blePoll();
-  wifiAPRotateIfNeeded();
+  wifiAPPoll();
 
   display.clearDisplay();
 
@@ -808,7 +838,7 @@ void loop() {
       display.print(wifiAPOn ? "Trang thai: BAT" : "Trang thai: TAT");
       display.setCursor(0, 28);
       display.print("SSID: ");
-      display.print(wifiAPOn ? wifiAPCurSsid : String("-"));
+      display.print(WIFI_AP_SSID);
       display.setCursor(0, 40);
       display.print(wifiAPOn ? "Khong mat khau" : "");
       display.setCursor(0, 52);
